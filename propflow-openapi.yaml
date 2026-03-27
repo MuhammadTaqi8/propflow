@@ -1,0 +1,807 @@
+openapi: 3.1.0
+info:
+  title: PropFlow API
+  description: >
+    UK landlord property finance & compliance platform.
+    Multi-tenant, JWT-authenticated, versioned REST API.
+    All endpoints require the `Authorization: Bearer <token>` header unless marked public.
+    Tenant isolation is enforced server-side via the JWT claim; no org_id needed in the path.
+  version: 1.0.0
+  contact:
+    name: PropFlow Engineering
+  license:
+    name: Proprietary
+
+servers:
+  - url: https://api.propflow.app/api/v1
+    description: Production
+  - url: https://api-staging.propflow.app/api/v1
+    description: Staging
+
+security:
+  - bearerAuth: []
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    # ── Auth ────────────────────────────────────────────────────────────────
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:    { type: string, format: email }
+        password: { type: string, minLength: 8 }
+
+    TokenResponse:
+      type: object
+      properties:
+        accessToken:  { type: string }
+        refreshToken: { type: string }
+        expiresIn:    { type: integer, description: "Access token TTL in seconds" }
+        user:
+          $ref: '#/components/schemas/UserSummary'
+        orgs:
+          type: array
+          items: { $ref: '#/components/schemas/OrgSummary' }
+
+    UserSummary:
+      type: object
+      properties:
+        id:       { type: string, format: uuid }
+        email:    { type: string, format: email }
+        fullName: { type: string }
+
+    OrgSummary:
+      type: object
+      properties:
+        id:   { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        role: { type: string, enum: [owner, admin, manager, viewer, accountant] }
+
+    # ── Properties ──────────────────────────────────────────────────────────
+    Property:
+      type: object
+      properties:
+        id:           { type: string, format: uuid }
+        addressLine1: { type: string }
+        addressLine2: { type: string, nullable: true }
+        city:         { type: string }
+        county:       { type: string, nullable: true }
+        postcode:     { type: string }
+        propertyType: { type: string, enum: [house, flat, hmo, commercial, land] }
+        tenure:       { type: string, enum: [freehold, leasehold, share_of_freehold, commonhold] }
+        status:       { type: string, enum: [owner_occupied, let, vacant, under_renovation, sold] }
+        bedrooms:     { type: integer, nullable: true }
+        purchasePrice:  { type: number, nullable: true }
+        purchaseDate:   { type: string, format: date, nullable: true }
+        isHmo:          { type: boolean }
+        createdAt:      { type: string, format: date-time }
+        updatedAt:      { type: string, format: date-time }
+
+    CreatePropertyRequest:
+      type: object
+      required: [addressLine1, city, postcode, propertyType, tenure]
+      properties:
+        addressLine1:  { type: string }
+        addressLine2:  { type: string }
+        city:          { type: string }
+        county:        { type: string }
+        postcode:      { type: string }
+        propertyType:  { type: string, enum: [house, flat, hmo, commercial, land] }
+        tenure:        { type: string, enum: [freehold, leasehold, share_of_freehold, commonhold] }
+        status:        { type: string, enum: [owner_occupied, let, vacant, under_renovation, sold] }
+        bedrooms:      { type: integer }
+        purchasePrice: { type: number }
+        purchaseDate:  { type: string, format: date }
+        isHmo:         { type: boolean }
+        hmoMaxOccupants: { type: integer }
+        leaseExpiryDate: { type: string, format: date }
+
+    # ── Recurrence ──────────────────────────────────────────────────────────
+    ReminderOffset:
+      type: object
+      required: [offsetDays, channels]
+      properties:
+        offsetDays: { type: integer, description: "Negative = before due date, 0 = on due date, positive = after" }
+        label:      { type: string, example: "2 months before expiry" }
+        channels:
+          type: array
+          items: { type: string, enum: [push, email, sms, in_app] }
+
+    RecurrenceRule:
+      type: object
+      required: [recurrenceType, startDate]
+      properties:
+        recurrenceType:
+          type: string
+          enum:
+            - one_off
+            - fixed_day_of_month
+            - interval_days
+            - interval_months
+            - interval_years
+            - council_tax_year
+            - leasehold_quarterly
+            - annual_on_date
+        dayOfMonth:     { type: integer, minimum: 1, maximum: 31 }
+        intervalValue:  { type: integer, minimum: 1 }
+        activeMonths:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 12 }
+          description: "Used for council_tax_year – e.g. [4,5,6,7,8,9,10,11,12,1]"
+        startDate:      { type: string, format: date }
+        endDate:        { type: string, format: date, nullable: true }
+        exceptionDates:
+          type: array
+          items: { type: string, format: date }
+        reminderOffsets:
+          type: array
+          items: { $ref: '#/components/schemas/ReminderOffset' }
+
+    # ── Obligations ──────────────────────────────────────────────────────────
+    Obligation:
+      type: object
+      properties:
+        id:              { type: string, format: uuid }
+        propertyId:      { type: string, format: uuid }
+        category:
+          type: string
+          enum:
+            - mortgage
+            - council_tax
+            - utility_gas
+            - utility_electricity
+            - utility_water
+            - utility_broadband
+            - utility_other
+            - ground_rent
+            - service_charge
+            - insurance_landlord
+            - insurance_buildings
+            - insurance_contents
+            - insurance_rent_guarantee
+            - compliance_gas_safety
+            - compliance_eicr
+            - compliance_epc
+            - licence_hmo
+            - licence_selective
+            - licence_additional
+            - maintenance_contract
+            - other
+        name:            { type: string }
+        description:     { type: string, nullable: true }
+        amount:          { type: number, nullable: true }
+        currency:        { type: string, default: GBP }
+        nextDueDate:     { type: string, format: date, nullable: true }
+        expiryDate:      { type: string, format: date, nullable: true }
+        isActive:        { type: boolean }
+        recurrenceRule:  { $ref: '#/components/schemas/RecurrenceRule', nullable: true }
+        property:
+          type: object
+          properties:
+            id:          { type: string, format: uuid }
+            addressLine1:{ type: string }
+            postcode:    { type: string }
+        createdAt:       { type: string, format: date-time }
+        updatedAt:       { type: string, format: date-time }
+
+    CreateObligationRequest:
+      type: object
+      required: [propertyId, category, name]
+      properties:
+        propertyId:      { type: string, format: uuid }
+        category:        { type: string }
+        name:            { type: string }
+        description:     { type: string }
+        amount:          { type: number }
+        recurrenceRule:  { $ref: '#/components/schemas/RecurrenceRule' }
+        nextDueDate:     { type: string, format: date }
+        expiryDate:      { type: string, format: date }
+        renewalNoticeDays: { type: integer, default: 30 }
+        paymentMethod:   { type: string }
+        referenceNumber: { type: string }
+
+    SchedulePreviewRequest:
+      type: object
+      required: [recurrenceType, startDate]
+      allOf:
+        - $ref: '#/components/schemas/RecurrenceRule'
+        - type: object
+          properties:
+            count: { type: integer, minimum: 1, maximum: 60, default: 12 }
+
+    SchedulePreviewItem:
+      type: object
+      properties:
+        dueDate: { type: string, format: date }
+        reminderDates:
+          type: array
+          items:
+            type: object
+            properties:
+              date:       { type: string, format: date }
+              offsetDays: { type: integer }
+              label:      { type: string }
+
+    # ── Events / Payments ───────────────────────────────────────────────────
+    ScheduledEvent:
+      type: object
+      properties:
+        id:          { type: string, format: uuid }
+        obligationId:{ type: string, format: uuid }
+        dueDate:     { type: string, format: date }
+        amount:      { type: number, nullable: true }
+        status:      { type: string, enum: [upcoming, paid, missed, partial, cancelled, disputed] }
+        paidAt:      { type: string, format: date-time, nullable: true }
+        paidAmount:  { type: number, nullable: true }
+        notes:       { type: string, nullable: true }
+
+    # ── Dashboard ────────────────────────────────────────────────────────────
+    DashboardResponse:
+      type: object
+      properties:
+        overdue:
+          type: array
+          items: { $ref: '#/components/schemas/EventSummary' }
+        dueThisWeek:
+          type: array
+          items: { $ref: '#/components/schemas/EventSummary' }
+        dueThisMonth:
+          type: array
+          items: { $ref: '#/components/schemas/EventSummary' }
+        monthlyCosts:
+          type: array
+          items:
+            type: object
+            properties:
+              category: { type: string }
+              total:    { type: string }
+              count:    { type: string }
+
+    EventSummary:
+      type: object
+      properties:
+        id:       { type: string, format: uuid }
+        dueDate:  { type: string, format: date }
+        amount:   { type: number, nullable: true }
+        status:   { type: string }
+        name:     { type: string }
+        category: { type: string }
+        property:
+          type: object
+          properties:
+            id:      { type: string, format: uuid }
+            address: { type: string }
+            postcode:{ type: string }
+
+    # ── Notifications ────────────────────────────────────────────────────────
+    NotificationLog:
+      type: object
+      properties:
+        id:          { type: string, format: uuid }
+        channel:     { type: string, enum: [push, email, sms, in_app] }
+        status:      { type: string, enum: [pending, sent, delivered, read, failed, suppressed] }
+        subject:     { type: string }
+        bodyPreview: { type: string }
+        sentAt:      { type: string, format: date-time, nullable: true }
+        readAt:      { type: string, format: date-time, nullable: true }
+        createdAt:   { type: string, format: date-time }
+
+    # ── Documents ────────────────────────────────────────────────────────────
+    UploadUrlRequest:
+      type: object
+      required: [fileName, contentType, fileSize]
+      properties:
+        fileName:     { type: string }
+        contentType:  { type: string, example: "application/pdf" }
+        fileSize:     { type: integer, description: "Bytes" }
+        propertyId:   { type: string, format: uuid }
+        obligationId: { type: string, format: uuid }
+        documentType:
+          type: string
+          enum:
+            - mortgage_offer
+            - gas_certificate
+            - eicr_report
+            - epc_certificate
+            - hmo_licence
+            - insurance_policy
+            - council_tax_bill
+            - utility_bill
+            - lease
+            - tenancy_agreement
+            - other
+
+    UploadUrlResponse:
+      type: object
+      properties:
+        documentId: { type: string, format: uuid }
+        uploadUrl:  { type: string, format: uri, description: "Pre-signed S3 PUT URL (valid 5 mins)" }
+        key:        { type: string }
+
+    # ── Errors ───────────────────────────────────────────────────────────────
+    Error:
+      type: object
+      properties:
+        statusCode: { type: integer }
+        message:    { type: string }
+        error:      { type: string }
+
+# ── Tags ─────────────────────────────────────────────────────────────────────
+tags:
+  - name: auth
+  - name: properties
+  - name: obligations
+  - name: events
+  - name: dashboard
+  - name: notifications
+  - name: documents
+
+# ── Paths ────────────────────────────────────────────────────────────────────
+paths:
+
+  # ── Auth ──────────────────────────────────────────────────────────────────
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Authenticate and receive token pair
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Authenticated successfully
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Register a new user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/LoginRequest'
+                - type: object
+                  required: [fullName]
+                  properties:
+                    fullName: { type: string }
+      responses:
+        '201':
+          description: Registered and authenticated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '409':
+          description: Email already registered
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate refresh token and get new access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke current refresh token
+      responses:
+        '204': { description: Logged out }
+
+  # ── Properties ────────────────────────────────────────────────────────────
+  /properties:
+    get:
+      tags: [properties]
+      summary: List properties for the current organisation
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [let, vacant, owner_occupied, sold] }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, maximum: 100 }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:  { type: array, items: { $ref: '#/components/schemas/Property' } }
+                  total: { type: integer }
+                  page:  { type: integer }
+    post:
+      tags: [properties]
+      summary: Add a new property
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePropertyRequest' }
+      responses:
+        '201':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Property' }
+
+  /properties/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [properties]
+      summary: Get a single property
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Property' }
+    patch:
+      tags: [properties]
+      summary: Update a property
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePropertyRequest' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Property' }
+    delete:
+      tags: [properties]
+      summary: Soft-delete a property
+      responses:
+        '204': { description: Deleted }
+
+  /properties/{id}/compliance:
+    get:
+      tags: [properties]
+      summary: Get compliance status summary for a property
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    category:       { type: string }
+                    name:           { type: string }
+                    expiryDate:     { type: string, format: date, nullable: true }
+                    daysUntilExpiry:{ type: integer, nullable: true }
+                    status:         { type: string, enum: [ok, warning, critical, expired, unknown] }
+
+  # ── Obligations ───────────────────────────────────────────────────────────
+  /obligations:
+    get:
+      tags: [obligations]
+      summary: List obligations (optionally filtered by property)
+      parameters:
+        - name: propertyId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:  { type: array, items: { $ref: '#/components/schemas/Obligation' } }
+                  total: { type: integer }
+    post:
+      tags: [obligations]
+      summary: Create an obligation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateObligationRequest' }
+      responses:
+        '201':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Obligation' }
+
+  /obligations/preview-schedule:
+    post:
+      tags: [obligations]
+      summary: Preview next N due dates for a recurrence rule (no DB write)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SchedulePreviewRequest' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SchedulePreviewItem' }
+
+  /obligations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [obligations]
+      summary: Get a single obligation
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Obligation' }
+    patch:
+      tags: [obligations]
+      summary: Update an obligation
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateObligationRequest' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Obligation' }
+    delete:
+      tags: [obligations]
+      summary: Soft-delete an obligation
+      responses:
+        '204': { description: Deleted }
+
+  # ── Scheduled Events (payment tracking) ───────────────────────────────────
+  /scheduled-events/{id}:
+    patch:
+      tags: [events]
+      summary: Update event status (mark paid, missed, etc.)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:     { type: string, enum: [paid, missed, partial, cancelled] }
+                paidAmount: { type: number }
+                notes:      { type: string }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScheduledEvent' }
+
+  /scheduled-events:
+    get:
+      tags: [events]
+      summary: List scheduled events with filters
+      parameters:
+        - name: propertyId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [upcoming, paid, missed, partial] }
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:  { type: array, items: { $ref: '#/components/schemas/ScheduledEvent' } }
+                  total: { type: integer }
+
+  # ── Dashboard ──────────────────────────────────────────────────────────────
+  /dashboard:
+    get:
+      tags: [dashboard]
+      summary: Home dashboard – overdue, this week, this month, monthly cost breakdown
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DashboardResponse' }
+
+  /dashboard/forecast:
+    get:
+      tags: [dashboard]
+      summary: 12-month cost forecast by category and property
+      parameters:
+        - name: propertyId
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    month:       { type: string, format: date }
+                    category:    { type: string }
+                    propertyId:  { type: string, format: uuid }
+                    total:       { type: number }
+
+  /dashboard/export:
+    get:
+      tags: [dashboard]
+      summary: Export monthly cost data as CSV
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: CSV file
+          content:
+            text/csv:
+              schema: { type: string }
+
+  # ── Notifications ──────────────────────────────────────────────────────────
+  /notifications:
+    get:
+      tags: [notifications]
+      summary: Get in-app notification feed (paginated)
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:       { type: array, items: { $ref: '#/components/schemas/NotificationLog' } }
+                  nextCursor: { type: string, nullable: true }
+
+  /notifications/{id}/read:
+    post:
+      tags: [notifications]
+      summary: Mark a notification as read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Marked read }
+
+  /notifications/push-tokens:
+    post:
+      tags: [notifications]
+      summary: Register / update a push token for the current user's device
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, platform]
+              properties:
+                token:      { type: string }
+                platform:   { type: string, enum: [ios, android, web] }
+                deviceName: { type: string }
+      responses:
+        '204': { description: Token registered }
+
+  # ── Documents ──────────────────────────────────────────────────────────────
+  /documents/upload-url:
+    post:
+      tags: [documents]
+      summary: Get a pre-signed S3 PUT URL for direct client upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadUrlRequest' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadUrlResponse' }
+
+  /documents/{id}/download-url:
+    get:
+      tags: [documents]
+      summary: Get a pre-signed S3 GET URL (valid 15 minutes)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  downloadUrl: { type: string, format: uri }
+
+  /documents/{id}:
+    delete:
+      tags: [documents]
+      summary: Soft-delete a document record (S3 object retained per retention policy)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Deleted }
